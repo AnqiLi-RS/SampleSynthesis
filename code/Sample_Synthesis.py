@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 This is a code for "A Field-scale Paddy Rice Yield Estimation Framework: Leveraging Spatial Heterogeneity of Crop Growth in Small-sample Scenarios"
-by Anqi Li, Tianyu Liu, Kai Tang, Cong Wang*, Xuehong Chen, Chishan Zhang, Lin Qiu, Jin Chen
+by Anqi Li, Tianyu Liu, Kai Tang, Cong Wang*, Xuehong Chen, Chishan Zhang, Lin Qiu, Shangrong Wu, Hong Cao, Jin Chen
 
 @author: Anqi Li
 
@@ -382,4 +382,5 @@ stats_df = pd.concat([result_mean, result_std],axis=1)
 stats_df.to_csv(os.path.join(output_dir, 'evaluation_statistics.csv'))
 
 print(f"The accuracy evaluation results have been saved to {output_dir}")
+
 
