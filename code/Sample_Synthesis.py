@@ -101,6 +101,8 @@ for name in models:
 # ---Iterations of experiments
 for i in tqdm(range(1)):
 
+    random.seed(i)
+
     #---Step 1: Data preparation
     #---Sampling method selection
 
@@ -131,9 +133,9 @@ for i in tqdm(range(1)):
             group=data_choose.shape[0]
         #---Ensure the samples from small strata are included
             if k == 5:
-                samplek = np.array(data_choose.sample(1))
+                samplek = np.array(data_choose.sample(1,random_state=i))
             elif k == 11:
-                samplek = np.array(data_choose.sample(2))
+                samplek = np.array(data_choose.sample(2,random_state=i))
             else:
                 sample_num=int(group/50*s_size)
                 samplek= np.array(data_choose.sample(sample_num,random_state=i))
@@ -368,7 +370,7 @@ for metric, model_data in metrics_dict.items():
         results_data[f'{metric}_{model}'] = values
 
 result_df = pd.DataFrame(results_data)
-result_mean = result_df.mean(axis=0)
+
 #---The statistical results of multiple experiments
 result_mean = result_df.mean(axis=0).to_frame('mean')
 result_std = np.std(result_df,axis=0).to_frame('std')
@@ -382,5 +384,6 @@ stats_df = pd.concat([result_mean, result_std],axis=1)
 stats_df.to_csv(os.path.join(output_dir, 'evaluation_statistics.csv'))
 
 print(f"The accuracy evaluation results have been saved to {output_dir}")
+
 
 
