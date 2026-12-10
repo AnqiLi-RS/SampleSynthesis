@@ -1,0 +1,478 @@
+var changshu = ee.FeatureCollection(table)
+Map.addLayer(changshu)
+Map.centerObject(changshu)
+//Function
+var areaName = ee.String("changshu")
+var area = changshu
+//the interpolation code refers to kongdd/public/pkg_smooth.js
+
+//replace img masked region with newimg
+
+function replace_mask(img, newimg, nodata) {
+    nodata   = nodata || 0;
+    var mask = img.mask();
+    img = img.unmask(nodata);
+    img = img.where(mask.not(), newimg);
+    img = img.updateMask(img.neq(nodata));
+    return img;
+}
+
+/** Interpolation not considering weights */
+function addTimeBand(img) {
+    /** make sure mask is consistent */
+    var mask = img.mask();
+    var time = img.metadata('system:time_start').rename("time").mask(mask);
+    return img.addBands(time);
+}
+
+function linearInterp(imgcol, frame, nodata){
+    frame  = frame  || 32;
+    nodata = nodata || 0;
+
+    var time   = 'system:time_start';
+    imgcol = imgcol.map(addTimeBand);
+
+    var maxDiff = ee.Filter.maxDifference(frame * (1000*60*60*24), time, null, time);
+    //select images which difference of "system:time_start" is less than 32 days
+    var cond    = {leftField:time, rightField:time};
+    
+    // Images after, sorted in time distance descending order (so closest is last).
+    var f1 = ee.Filter.and(maxDiff, ee.Filter.lessThanOrEquals(cond)); //left>right
+    var c1 = ee.Join.saveAll({matchesKey:'after', ordering:time, ascending:false})
+        .apply(imgcol, imgcol, f1);
+    
+    // Images before, sorted in ascending order (so closest is last).
+    var f2 = ee.Filter.and(maxDiff, ee.Filter.greaterThanOrEquals(cond));
+    var c2 = ee.Join.saveAll({matchesKey:'before', ordering:time, ascending:true})
+        .apply(c1, imgcol, f2);
+    
+    var interpolated = ee.ImageCollection(c2.map(function(img) {
+        img = ee.Image(img);
+        var before = ee.ImageCollection.fromImages(ee.List(img.get('before'))).mosaic();
+        var after  = ee.ImageCollection.fromImages(ee.List(img.get('after'))).mosaic();
+        img = img.set('before', null).set('after', null);
+        // constrain after or before no NA values, confirm linear Interp having result
+        before = replace_mask(before, after, nodata);
+        after  = replace_mask(after , before, nodata);
+        
+        // Compute the ratio between the image times.
+        var x1 = before.select('time').double();
+        var x2 = after.select('time').double();
+        var now = ee.Image.constant(img.date().millis()).double();
+        var ratio = now.subtract(x1).divide(x2.subtract(x1));  // this is zero anywhere x1 = x2
+        // Compute the interpolated image.
+        before = before.select(0); //remove time band now;
+        after  = after.select(0);
+        img    = img.select(0); 
+        
+        var interp = after.subtract(before).multiply(ratio).add(before).toFloat();
+        
+        var qc = img.mask().not().rename('qc');
+        interp = replace_mask(img, interp, nodata).rename('S_indice');
+        return interp.addBands(qc).copyProperties(img, img.propertyNames());
+    }));
+    return interpolated;
+}
+exports = {
+    replace_mask : replace_mask, 
+    linearInterp : linearInterp,  
+    addTimeBand  : addTimeBand,
+};
+
+//the code is SG filter developed by Chen et al. 
+//(reference: A simple method for reconstructing a high-quality NDVI time-series data set based on the Savitzky-Golay filter)
+//the number of iteration is set to 10 considering the efficency.
+
+function SgFilter(imgCol,list_sgCoeff){
+  
+  var windowSize = ee.Number(list_sgCoeff.size());
+  var half_winSize = windowSize.subtract(1).divide(2);
+  var imgColSize = ee.Number(imgCol.size());
+  imgCol = ee.ImageCollection(imgCol).map(function(img){
+    img = img.select("S_indice");
+    return img;
+  });
+  
+  //creat an image has coefficient as bands
+  var img_SgFilterCoeff = ee.Image.constant(list_sgCoeff);
+  var list_imgCol = imgCol.toList(imgCol.size());
+  var list_imgCol0 = list_imgCol.slice(0,half_winSize)
+                                    .cat(list_imgCol)
+                                    .cat(list_imgCol.slice(imgColSize.subtract(half_winSize)));
+  var imgColSize0 = imgColSize.add(windowSize).subtract(1);
+  
+  var list_processImgcol = ee.List.sequence(0,imgColSize0.subtract(windowSize));
+      list_processImgcol = list_processImgcol.map(function(i){
+          
+          i = ee.Number(i);
+          var imgCol_process = list_imgCol0.slice(i,i.add(windowSize));
+          imgCol_process = ee.ImageCollection(imgCol_process).toBands();
+          var img_process = imgCol_process.multiply(img_SgFilterCoeff).reduce(ee.Reducer.sum()).rename('sg');
+          
+          var img_org = ee.Image(list_imgCol0.get(i.add(half_winSize))).addBands(img_process).select('sg').rename('S_indice');
+          return img_org;        
+        
+      });
+  
+  var list_images_SgFiltered = list_processImgcol; 
+  
+  return ee.ImageCollection(list_images_SgFiltered).sort('system:time_start');
+}
+
+function MergeImageCollection(imgCol1,imgCol2){
+  
+  var list_imgCol1 = imgCol1.toList(imgCol1.size());
+  var list_imgCol2 = imgCol2.toList(imgCol2.size());
+  
+  var list_result = ee.List.sequence(0,imgCol1.size().subtract(1)).map(function(i){
+       
+       return ee.Image(list_imgCol1.get(i)).addBands(list_imgCol2.get(i));    
+    
+    });
+  
+  return ee.ImageCollection(list_result);
+  
+}
+
+function imgCol_Weight(imgCol_orgin,imgCol_trend){
+  //difference N(orgin) - N(trend)
+  var imgcol_org_trend = MergeImageCollection(imgCol_orgin,imgCol_trend).map(function(img){
+      img = img.rename("org","trend");
+      var img_diff0 = img.select("org").subtract(img.select("trend")).rename("diff");
+      var img_diff = img_diff0.abs();
+      var img_coff = img.select("org").lt(img.select("trend")).rename('coff');
+      return  img.addBands(img_diff).addBands(img_coff);
+    
+    });
+  
+  
+  var Img_DiffMax = imgcol_org_trend.select("diff").max();
+  var Img_One = ee.Image(1);
+  var imgCol_weight = imgcol_org_trend.map(function(img){
+    
+     var img_diff = img.select("diff");
+     var img_coff = img.select("coff");
+     var img_Weight = Img_One.subtract(img_coff.multiply(img_diff.divide(Img_DiffMax))).rename("weight");
+     return img.addBands(img_Weight).select("weight");
+    
+    });
+
+  return imgCol_weight;
+  
+}
+
+function generNewNDVI(imgCol,SGimgCol){
+  
+  var imgcol_org_sg = MergeImageCollection(imgCol,SGimgCol).map(function(img){
+      img = img.rename("org","sg");
+      var img_result = img.select("org").max(img.select("sg")).rename('result');
+      return  img.addBands(img_result).select('result').rename('S_indice');
+    
+    });
+    
+    return imgcol_org_sg;
+}
+
+//calculate the fk
+function fitEffectIndex(imgCol_SG,imgCol_org,imgCol_Weight){
+  
+  var list_SG = ee.ImageCollection(imgCol_SG).toList(ee.ImageCollection(imgCol_SG).size());
+  var list_Org = ee.ImageCollection(imgCol_org).toList(ee.ImageCollection(imgCol_org).size());
+  var list_Weight = ee.ImageCollection(imgCol_Weight).toList(ee.ImageCollection(imgCol_Weight).size());
+  
+  var list_fk = ee.List.sequence(0,imgCol_SG.size().subtract(1)).map(function(i){
+    i = ee.Number(i);
+    var img_sg = ee.Image(list_SG.get(i));
+    var img_org =ee.Image(list_Org.get(i));
+    var img_weight = ee.Image(list_Weight.get(i));
+    return img_sg.subtract(img_org).abs().multiply(img_weight).rename('Fk');
+  });
+  
+  var img_fk = ee.ImageCollection(list_fk).sum();
+  return ee.Image(img_fk);
+}
+
+function img_fk_mask(list_imgfk,i){
+  
+  var b = ee.Number(i);
+  
+  var img_a = ee.Image(list_imgfk.get(b.subtract(2)));
+  var img_b = ee.Image(list_imgfk.get(b.subtract(1)));
+  var img_c = ee.Image(list_imgfk.get(b));
+  
+  var img_fkmask  = img_a.gte(img_b).multiply(img_b.lte(img_c));  // a>=b, c>=b, img_fkmask=1
+  return ee.Image(img_fkmask);
+}
+function img_fkmask_convert(img_mask){
+  return ee.Image(1).subtract(img_mask);
+}
+
+function genNewNDVI_Fk(previousImgCol,SGimgCol,list_Fk,i){
+  
+  
+  list_Fk = ee.List(list_Fk);
+  var img_Mask_A = img_fk_mask(list_Fk,i);
+  var img_Mask_B = img_fkmask_convert(img_Mask_A);
+  
+  var imgcol_result = MergeImageCollection(previousImgCol,SGimgCol).map(function(img){
+    
+           img = img.rename("pre","sg");
+           var img_newfk = img.select("pre").multiply(img_Mask_A)
+                         .add(img.select("sg").multiply(img_Mask_B)).rename("S_indice");
+          return img.addBands(img_newfk).select("S_indice");
+    }); 
+  
+  
+  return imgcol_result;
+}
+
+function sg_filter_chen(imageCollection,list_trend_sgCoeff,list_sg_coeff){
+
+var imgCOL_NDVI_Trend =SgFilter(imageCollection,list_trend_sgCoeff);
+//  calculate the weight
+var imgCol_img_Weight = imgCol_Weight(imageCollection,imgCOL_NDVI_Trend);
+
+
+var imgCol_newNDVIseries = generNewNDVI(imageCollection,imgCOL_NDVI_Trend);
+// a list to store fk
+var list_Fk = ee.List([]);
+
+var imgCol_sgFilter1 = SgFilter(imgCol_newNDVIseries,list_sg_coeff);
+var fk1 = fitEffectIndex(imgCol_sgFilter1,imageCollection,imgCol_img_Weight);
+list_Fk = list_Fk.add(fk1); //appends
+var imgCol_newNDVIseries1 = generNewNDVI(imgCol_sgFilter1,imageCollection);
+
+
+var imgCol_sgFilter2 = SgFilter(imgCol_newNDVIseries1,list_sg_coeff);
+var fk2 = fitEffectIndex(imgCol_sgFilter2,imageCollection,imgCol_img_Weight);
+list_Fk = list_Fk.add(fk2);
+var imgCol_newNDVIseries2 = generNewNDVI(imgCol_sgFilter2,imageCollection);
+
+//first is imagecollection  ,then a list of fk image
+var Init = ee.List([imgCol_newNDVIseries2,list_Fk]);
+// filtering iteration
+var sg_iterate = function(current,previous){
+  
+  
+  previous = ee.List(previous);
+  var i = ee.Number(current);
+  var imgCol = ee.ImageCollection(previous.get(0));
+  var ls_fk  = ee.List(previous.get(1));
+  
+  var imgCol_sgfiltered = SgFilter(imgCol,list_sg_coeff);
+  var img_newFk = fitEffectIndex(imgCol_sgfiltered,imageCollection,imgCol_img_Weight);
+  ls_fk = ls_fk.add(img_newFk); 
+  
+  var imgCol_filterN = genNewNDVI_Fk(imgCol,imgCol_sgfiltered,ls_fk,i);
+  
+  return ee.List([imgCol_filterN,ls_fk]);
+  
+};
+
+var ls_sg_result = ee.List.sequence(2,10).iterate(sg_iterate,Init);
+
+var imgCol_result = ee.ImageCollection(ee.List(ls_sg_result).get(0));
+
+var imgCol_result0 = imgCol_result.map(function(img){
+  var img0 = img.select('S_indice').rename('S_indice_SG');
+  return img0;});
+return imgCol_result0;
+}
+
+exports = {
+  SgFilter : SgFilter, 
+  imgCol_Weight : imgCol_Weight,
+  generNewNDVI : generNewNDVI,
+  MergeImageCollection : MergeImageCollection,
+  img_fk_mask : img_fk_mask,
+  genNewNDVI_Fk : genNewNDVI_Fk,
+  img_fkmask_convert : img_fkmask_convert,
+  fitEffectIndex : fitEffectIndex,
+  sg_filter_chen : sg_filter_chen
+  
+};
+
+
+//sentinel_Spectral_indices
+function sentinel_Spectral_indices(image){
+  // Copies
+  var image_ref = ee.Image(image);
+ // var qa = image.select('QA60');
+  // Bits 10 and 11 are clouds and cirrus, respectively.
+  var cloudBitMask = 1 << 10;
+  var cirrusBitMask = 1 << 11;
+  // Both flags should be set to zero, indicating clear conditions.
+
+  var cloudProb = image.select('MSK_CLDPRB');
+  var snowProb = image.select('MSK_SNWPRB');
+  var cloud = cloudProb.lt(5);
+  var snow = snowProb.lt(5);
+  var scl = image.select('SCL'); 
+  var shadow = scl.eq(3); // 3 = cloud shadow
+  var cirrus = scl.eq(10); // 10 = cirrus
+
+  var mask = 
+      //qa.bitwiseAnd(cloudBitMask).eq(0)
+      //.and(qa.bitwiseAnd(cirrusBitMask).eq(0))
+      //.and(
+        cloud.and(snow)
+      .and(cirrus.neq(1))
+      .and(shadow.neq(1));
+  
+  image = image.updateMask(mask).subtract(1000).divide(10000);  //.subtract(1000)
+  
+  //calculate spectral indices
+  //NDPI Calculation
+  var NDPI = image.expression(
+  //"0.3510*BLUE+0.3813*Green+0.3437*Red+0.7196*NIR1+0.2396*SWIR1+0.1949*SWIR2"//B
+  //"0.2381*Coastal+0.2569*Blue+0.2934*Green+0.3020*Red+0.3099*RE1+0.3740*RE2+0.4180*RE3+0.3580*NIR+0.3834*NIR2+0.0103*WV+0.0896*SWIR1+0.0780*SWIR2"//B
+  //"-0.2266*Coastal-0.2818*Blue-0.3020*Green-0.4283*Red-0.2959*RE1+0.1602*RE2+0.3127*RE3+0.3138*NIR+0.4261*NIR2+0.1454*WV-0.1341*SWIR1-0.2538*SWIR2"//G
+  //"0.1825*Coastal+0.1763*Blue+0.1615*Green+0.0486*Red+0.0170*RE1+0.0223*RE2+0.0219*RE3-0.0755*NIR-0.0910*NIR2-0.1369*WV-0.7701*SWIR1-0.5293*SWIR2"//W
+  //"-0.3599*BLUE-0.3533*Green-0.4734*Red+0.6633*NIR1+0.0087*SWIR1-0.2856*SWIR2"//G
+  //"0.2578*BLUE+0.2305*Green+0.0883*Red+0.1071*NIR1-0.7611*SWIR1-0.5308*SWIR2"//W
+  // "(NIR - (0.74*Red + 0.26*SWIR1))/(NIR + (0.74*Red + 0.26*SWIR1))" //NDPI,
+  //"(Green-NIR)/(Green+NIR)"//NDWI
+  //"(NIR/Green)-1"//GCI
+  //"(0.62*Green+0.38*NIR-Red)/(0.62*Green+0.38*NIR+Red)"//NDGI
+  //"Red"
+  //"(NIR - Red)/(NIR + Red)"//NDVI
+  // "NIR-Red"//DVI
+   "2.5*(NIR-Red)/(NIR+6*Red-7.5*Blue+1)"//EVI
+   //"1.5*(NIR-Red)/(NIR+Red+0.5)"//SAVI
+  //"(2*NIR+1-((2*NIR+1)^2-8*(NIR-Red))^(1/2))/2"//MSAVI
+  // "NIR/R"//RVI
+      ,{
+      Coastal:image.select("B1"),
+      Blue:image.select("B2"),
+      Green:image.select("B3"),
+      Red:image.select("B4"),
+      RE1:image.select("B5"),
+      RE2:image.select("B6"),
+      RE3:image.select("B7"),
+      NIR:image.select("B8"),
+      NIR2:image.select("B8A"),
+      WV:image.select("B9"),
+      Cirrus:image.select("B10"),
+      SWIR1:image.select("B11"),
+      SWIR2:image.select("B12"),
+      
+    }).float().rename("S_indice");
+  /*
+  //NDVI Calculation
+  var NDVI = image.expression(
+    "(NIR - Red)/(NIR + Red)",{
+      Red:image.select("B4"),
+      NIR:image.select("B8")
+    }).float().rename("S_indice");
+  NDPI = NDPI.addBands(NDVI)
+  */
+  return NDPI.clip(area)
+             .copyProperties(image_ref)
+             .set("system:time_start",image_ref.get("system:time_start"))
+             .set("system:time_end",image_ref.get("system:time_end"))
+             .set("system:footprint",image_ref.get("system:footprint"))
+             .set("system:asset_size",image_ref.get("system:asset_size"));
+}
+
+
+/* Sentinel_data_preperation */
+var begin_date = ee.String('2023-01-01');  //Start date of processing time 
+var end_date = ee.String('2023-12-31');  //End date of processing time
+var sentinel_series = ee.ImageCollection("COPERNICUS/S2_SR").filterDate(begin_date, end_date)
+                              .filterBounds(area)
+                              .map(sentinel_Spectral_indices);
+print(sentinel_series)          
+print(sentinel_series.first().projection().crs())
+var crs_string = sentinel_series.first().projection().crs().getInfo()
+
+
+Map.addLayer(sentinel_series)
+
+
+//Temp_composit
+var list_process = ee.List.sequence(0,36);
+var sentinel_series_list = sentinel_series.toList(ee.Number(sentinel_series.size()));
+sentinel_series = list_process.map(function(i){
+    i = ee.Number(i);
+    var begin = ee.Date(begin_date).advance(i.multiply(10),"day");
+    var end = ee.Date(begin_date).advance(i.add(1).multiply(10),"day");
+    var delta = end.difference(begin,"day");
+    var middate = begin.advance(delta.divide(2),"day");
+    return sentinel_series.filterDate(begin, end).max().set("system:time_start",middate.millis());
+});
+sentinel_series = ee.ImageCollection.fromImages(sentinel_series);
+
+print(sentinel_series)
+//Map.addLayer(sentinel_series)
+
+
+var frame  = 8*4; 
+var nodata = -9999; 
+var sentinel_series_interp = linearInterp(sentinel_series, frame, nodata);
+var sentinel_series_interp0 = sentinel_series_interp.select(['S_indice']);
+var sentinel_series_sg = sentinel_series_interp.select(['S_indice']);
+
+/*
+function SAVGOL(half_window,order){
+  var deriv = 0;
+
+  var order_range = ee.List.sequence(0,order);
+  var k_range = ee.List.sequence(-half_window, half_window);
+
+  //b = np.mat([[k**i for i in order_range] for k in range(-half_window, half_window+1)])
+  var b = ee.Array(k_range.map(function (k) { return order_range.map(function(o) { return ee.Number(k).pow(o)})}));
+
+  // m = np.linalg.pinv(b).A[deriv]
+  var mPI = b.matrixPseudoInverse();
+
+  return (mPI.slice({axis: 0, start: deriv, end: deriv+1})).project([1]);
+}
+
+//  SAVGOL(4,4,0,2);
+var list_trend_sgCoeff = SAVGOL(m1,d1);
+var list_sg_coeff = SAVGOL(m2,d2);
+*/
+
+//Reduce the residual noise in the synthesized NDVI time series by the weighted SG filter
+
+var list_trend_sgCoeff = ee.List([-0.070588261,-0.011764720,0.038009040,0.078733027,0.11040724,0.13303168,0.14660634,
+0.15113123,0.14660634,0.13303168,0.11040724,0.078733027,0.038009040,-0.011764720,-0.070588261]);   //suggested trend parameter:(7,7,0,2)
+var list_sg_coeff = ee.List([0.034965038,-0.12820521,0.069930017,0.31468537,0.41724950,0.31468537,
+0.069930017,-0.12820521,0.034965038]);   //suggested parameters of SG:(4,4,0,5)
+var sentinel_series_sg = sg_filter_chen(sentinel_series_interp0,list_trend_sgCoeff,list_sg_coeff);
+print(sentinel_series_sg);
+Map.addLayer(sentinel_series_sg)
+
+
+var sentinel_series_sg = sentinel_series_sg.map(function(img){
+// var sentinel_series_sg = sentinel_series_interp0.map(function(img){
+  var constant = ee.Image.constant(10000);
+  var newimg = img.multiply(constant).toInt16();
+  return newimg});
+
+
+var label = 'EVI'
+//output procedure
+var sentinel_series_sg0 = sentinel_series_sg.toBands();
+//rename the bands of output file
+var bandname = sentinel_series_sg0.bandNames();
+var bandname0 = bandname.map(function(i){
+  var namei = ee.String(i);
+  var namei0 = ee.String(label).cat(namei);
+  return namei0;
+});
+sentinel_series_sg0 = sentinel_series_sg0.rename(bandname0);
+
+
+var Name = ee.String("sentinel_series_").cat(areaName).cat("_").cat(label).getInfo()
+//export data to google drive(set the correct crs)
+Export.image.toDrive({
+   image:sentinel_series_sg0,
+   folder:Name,
+   description: Name,  //the name of output 
+   region:area,
+   //region:Subarea,  //you can choose the sub area of one scene
+   scale:10,
+   crs:"EPSG:32651",
+   maxPixels:1e13
+});

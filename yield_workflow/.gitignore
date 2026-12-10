@@ -1,0 +1,10 @@
+data/raw/**
+data/processed/**
+results/**
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!results/.gitkeep
+__pycache__/
+*.py[cod]
+.venv/
+

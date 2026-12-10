@@ -1,0 +1,35 @@
+{
+  "study_area": "changshu",
+  "years": [2023],
+  "inputs": {},
+  "year_inputs": {
+    "2023": {
+      "yield_polygons": "data/raw/changshu/cs_rice_2023_yield_polt_final.shp",
+      "optical_stack": "data/raw/changshu/S2_indices_2023_SG_10day.tif",
+      "phenology_table": "data/raw/changshu/features_0325.xlsx",
+      "phenology_sheet": "GDD5_NDGI",
+      "phenology_id_column": "TARGET_FID",
+      "start_doy_column": "day_start",
+      "end_doy_column": "day_end",
+      "id_column": "TARGET_FID",
+      "yield_column": "yield"
+    }
+  },
+  "outputs": {"processed_dir": "data/processed/changshu", "results_dir": "results/changshu"},
+  "environment": {
+    "source_format": "daily_files",
+    "ngdd_base": 10.0,
+    "ckdd_ceiling": 20.0,
+    "daily_files": {
+      "DT": {"path": "data/raw/changshu/era5/Era5_dewpoint_temperature.tif", "kelvin_to_celsius": true},
+      "T": {"path": "data/raw/changshu/era5/Era5_temperature_2m.tif", "kelvin_to_celsius": true},
+      "EVT": {"path": "data/raw/changshu/era5/evaporation_from_vegetation_transpiration_sum.tif"},
+      "STL1": {"path": "data/raw/changshu/era5/soil_temperature_level_1.tif", "kelvin_to_celsius": true},
+      "STL2": {"path": "data/raw/changshu/era5/soil_temperature_level_2.tif", "kelvin_to_celsius": true},
+      "TP": {"path": "data/raw/changshu/era5/total_precipitation_sum.tif"}
+    }
+  },
+  "optical": {"indices": ["NDVI", "SAVI", "EVI", "GCVI", "NDPI", "NDGI"], "heading_steps_before": 5, "heading_steps_after": 5, "histogram_percentiles": {"20": [0,20,40,60,80,100], "25": [0,25,50,75,100], "33": [0,33.333333,66.666667,100]}},
+  "model": {"coordinate_crs": "EPSG:32651"},
+  "cross_validation": {"strategies": ["random", "spatial_cluster"], "n_splits": 5, "repetitions": 30, "seed": 2026, "training_sample_size": 50, "n_features": 50, "models": ["random_forest", "extra_trees", "hist_gradient_boosting", "ridge", "svr"]}
+}

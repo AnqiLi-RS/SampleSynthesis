@@ -1,0 +1,12 @@
+{
+  "study_area": "replace_me",
+  "years": [2023],
+  "inputs": {"era5_stack": "data/raw/replace_me/era5.tif"},
+  "year_inputs": {"2023": {"yield_polygons": "data/raw/replace_me/yield_2023.shp", "optical_stack": "data/raw/replace_me/2023/optical.tif", "id_column": "field_id", "yield_column": "yield", "harvest_column": "harvest", "fallback_start_mmdd": "05-01", "fallback_harvest_mmdd": "10-01"}},
+  "outputs": {"processed_dir": "data/processed/replace_me", "results_dir": "results/replace_me"},
+  "environment": {"water_flux_input_unit": "mm", "ngdd_base": 10.0, "ckdd_ceiling": 20.0},
+  "optical": {"indices": ["NDVI", "SAVI", "EVI", "GCVI", "NDPI", "NDGI"], "heading_steps_before": 5, "heading_steps_after": 5, "histogram_percentiles": {"20": [0,20,40,60,80,100]}},
+  "model": {"coordinate_crs": "EPSG:32649"},
+  "cross_validation": {"strategies": ["random", "spatial_cluster"], "n_splits": 5, "repetitions": 30, "seed": 2026, "training_sample_size": 50, "n_features": 50, "models": ["random_forest", "extra_trees", "ridge", "svr"]}
+}
+

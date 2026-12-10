@@ -1,0 +1,15 @@
+{
+  "study_area": "binyang",
+  "years": [2017, 2018],
+  "inputs": {"era5_stack": "data/raw/binyang/ERA5Land_Binyang_2017_2018.tif"},
+  "year_inputs": {
+    "2017": {"yield_polygons": "data/raw/binyang/yield_2017.shp", "optical_stack": "data/raw/binyang/2017/S2_indices_2017_SG_10day.tif", "id_column": "plotID", "yield_column": "dryYield", "harvest_column": "reapDate", "fallback_start_mmdd": "07-01", "fallback_harvest_mmdd": "12-01"},
+    "2018": {"yield_polygons": "data/raw/binyang/yield_2018.shp", "optical_stack": "data/raw/binyang/2018/S2_indices_2018_SG_10day.tif", "id_column": "plotID", "yield_column": "dryYield", "harvest_column": "reapDate", "fallback_start_mmdd": "07-01", "fallback_harvest_mmdd": "12-01"}
+  },
+  "outputs": {"processed_dir": "data/processed/binyang", "results_dir": "results/binyang"},
+  "environment": {"water_flux_input_unit": "mm", "ngdd_base": 22.0, "ckdd_ceiling": 22.0},
+  "optical": {"indices": ["NDVI", "SAVI", "EVI", "GCVI", "NDPI", "NDGI"], "heading_steps_before": 5, "heading_steps_after": 5, "histogram_percentiles": {"20": [0,20,40,60,80,100], "25": [0,25,50,75,100], "33": [0,33.333333,66.666667,100]}},
+  "model": {"coordinate_crs": "EPSG:32649"},
+  "cross_validation": {"strategies": ["random", "spatial_cluster"], "n_splits": 5, "repetitions": 100, "seed": 2026, "training_sample_size": 48, "training_sample_size_by_year": {"2017": 48, "2018": 50}, "n_features": 50, "models": ["random_forest", "extra_trees", "hist_gradient_boosting", "ridge", "svr"]}
+}
+
