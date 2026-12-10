@@ -54,7 +54,7 @@ Copy `configs/study_area_template.json`, rename it for the study area, and chang
 
 The training sample size must not exceed the smallest outer-training pool. Feature selection, model fitting and evaluation remain independent for each configured year.
 
-When annual sample counts differ, `training_sample_size_by_year` overrides the common fallback. The Binyang configuration uses 48 training fields in every 2017 fold and 50 in every 2018 fold. Sampling is without replacement, and a fold with too few candidates stops with an error.
+When annual sample counts differ, `training_sample_size_by_year` overrides the common fallback. Sampling is without replacement, and a fold with too few candidates stops with an error.
 
 ## Changshu configuration
 
